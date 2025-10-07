@@ -11,6 +11,9 @@
 (define-constant err-appeal-period-expired (err u109))
 (define-constant err-appeal-already-exists (err u110))
 (define-constant err-resolution-not-ready (err u111))
+(define-constant err-invalid-percentage (err u112))
+(define-constant err-settlement-exists (err u113))
+(define-constant err-cannot-accept-own (err u114))
 
 (define-data-var next-dispute-id uint u1)
 (define-data-var platform-fee-rate uint u250)
@@ -75,6 +78,17 @@
     appeal-fee: uint,
     appealed-at: uint,
     appeal-status: (string-ascii 20)
+  }
+)
+
+(define-map settlement-proposals
+  uint
+  {
+    proposer: principal,
+    plaintiff-percentage: uint,
+    defendant-percentage: uint,
+    proposed-at: uint,
+    status: (string-ascii 20)
   }
 )
 
@@ -578,5 +592,142 @@
                    (get final dispute))
       false)
     false
+  )
+)
+
+(define-public (propose-settlement 
+  (dispute-id uint) 
+  (plaintiff-percentage uint) 
+  (defendant-percentage uint))
+  (let
+    (
+      (dispute (unwrap! (map-get? disputes dispute-id) err-not-found))
+    )
+    (asserts! (or (is-eq tx-sender (get plaintiff dispute))
+                  (is-eq tx-sender (get defendant dispute))) err-unauthorized)
+    (asserts! (is-eq (get status dispute) "open") err-invalid-state)
+    (asserts! (is-eq (+ plaintiff-percentage defendant-percentage) u10000) err-invalid-percentage)
+    (asserts! (<= plaintiff-percentage u10000) err-invalid-percentage)
+    (asserts! (<= defendant-percentage u10000) err-invalid-percentage)
+    (match (map-get? settlement-proposals dispute-id)
+      existing-proposal (asserts! (is-eq (get status existing-proposal) "rejected") err-settlement-exists)
+      true)
+    (map-set settlement-proposals dispute-id {
+      proposer: tx-sender,
+      plaintiff-percentage: plaintiff-percentage,
+      defendant-percentage: defendant-percentage,
+      proposed-at: stacks-block-height,
+      status: "pending"
+    })
+    (ok true)
+  )
+)
+
+(define-public (accept-settlement (dispute-id uint))
+  (let
+    (
+      (dispute (unwrap! (map-get? disputes dispute-id) err-not-found))
+      (proposal (unwrap! (map-get? settlement-proposals dispute-id) err-not-found))
+      (escrow-amount (unwrap! (map-get? escrow-balances dispute-id) err-not-found))
+      (dispute-amount (get amount dispute))
+      (arbiter-fee (get arbiter-fee dispute))
+      (platform-fee (/ (* dispute-amount (var-get platform-fee-rate)) u10000))
+      (remaining-amount (- escrow-amount arbiter-fee))
+      (net-amount (- remaining-amount platform-fee))
+      (plaintiff-amount (/ (* net-amount (get plaintiff-percentage proposal)) u10000))
+      (defendant-amount (/ (* net-amount (get defendant-percentage proposal)) u10000))
+    )
+    (asserts! (or (is-eq tx-sender (get plaintiff dispute))
+                  (is-eq tx-sender (get defendant dispute))) err-unauthorized)
+    (asserts! (not (is-eq tx-sender (get proposer proposal))) err-cannot-accept-own)
+    (asserts! (is-eq (get status dispute) "open") err-invalid-state)
+    (asserts! (is-eq (get status proposal) "pending") err-invalid-state)
+    (try! (as-contract (stx-transfer? plaintiff-amount tx-sender (get plaintiff dispute))))
+    (try! (as-contract (stx-transfer? defendant-amount tx-sender (get defendant dispute))))
+    (try! (as-contract (stx-transfer? arbiter-fee tx-sender (get arbiter dispute))))
+    (try! (as-contract (stx-transfer? platform-fee tx-sender contract-owner)))
+    (map-set settlement-proposals dispute-id
+      (merge proposal { status: "accepted" }))
+    (map-set disputes dispute-id
+      (merge dispute {
+        status: "settled",
+        resolved-at: (some stacks-block-height),
+        final: true
+      }))
+    (map-delete escrow-balances dispute-id)
+    (update-arbiter-stats (get arbiter dispute))
+    (ok true)
+  )
+)
+
+(define-public (reject-settlement (dispute-id uint))
+  (let
+    (
+      (dispute (unwrap! (map-get? disputes dispute-id) err-not-found))
+      (proposal (unwrap! (map-get? settlement-proposals dispute-id) err-not-found))
+    )
+    (asserts! (or (is-eq tx-sender (get plaintiff dispute))
+                  (is-eq tx-sender (get defendant dispute))) err-unauthorized)
+    (asserts! (not (is-eq tx-sender (get proposer proposal))) err-cannot-accept-own)
+    (asserts! (is-eq (get status dispute) "open") err-invalid-state)
+    (asserts! (is-eq (get status proposal) "pending") err-invalid-state)
+    (map-set settlement-proposals dispute-id
+      (merge proposal { status: "rejected" }))
+    (ok true)
+  )
+)
+
+(define-public (withdraw-settlement (dispute-id uint))
+  (let
+    (
+      (dispute (unwrap! (map-get? disputes dispute-id) err-not-found))
+      (proposal (unwrap! (map-get? settlement-proposals dispute-id) err-not-found))
+    )
+    (asserts! (is-eq tx-sender (get proposer proposal)) err-unauthorized)
+    (asserts! (is-eq (get status dispute) "open") err-invalid-state)
+    (asserts! (is-eq (get status proposal) "pending") err-invalid-state)
+    (map-set settlement-proposals dispute-id
+      (merge proposal { status: "withdrawn" }))
+    (ok true)
+  )
+)
+
+(define-read-only (get-settlement-proposal (dispute-id uint))
+  (map-get? settlement-proposals dispute-id)
+)
+
+(define-read-only (has-pending-settlement (dispute-id uint))
+  (match (map-get? settlement-proposals dispute-id)
+    proposal (is-eq (get status proposal) "pending")
+    false
+  )
+)
+
+(define-read-only (calculate-settlement-amounts (dispute-id uint))
+  (match (map-get? disputes dispute-id)
+    dispute
+    (match (map-get? settlement-proposals dispute-id)
+      proposal
+      (let
+        (
+          (escrow-amount (default-to u0 (map-get? escrow-balances dispute-id)))
+          (dispute-amount (get amount dispute))
+          (arbiter-fee (get arbiter-fee dispute))
+          (platform-fee (/ (* dispute-amount (var-get platform-fee-rate)) u10000))
+          (remaining-amount (- escrow-amount arbiter-fee))
+          (net-amount (- remaining-amount platform-fee))
+          (plaintiff-amount (/ (* net-amount (get plaintiff-percentage proposal)) u10000))
+          (defendant-amount (/ (* net-amount (get defendant-percentage proposal)) u10000))
+        )
+        (ok {
+          plaintiff-receives: plaintiff-amount,
+          defendant-receives: defendant-amount,
+          arbiter-fee: arbiter-fee,
+          platform-fee: platform-fee
+        })
+      )
+      err-not-found
+    )
+    err-not-found
   )
 )
