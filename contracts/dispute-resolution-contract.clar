@@ -111,6 +111,48 @@
   )
 )
 
+(define-read-only (get-dispute-summary (dispute-id uint))
+  (match (map-get? disputes dispute-id)
+    dispute
+    (let
+      (
+        (escrow (default-to u0 (map-get? escrow-balances dispute-id)))
+        (appeal (map-get? dispute-appeals dispute-id))
+        (settlement (map-get? settlement-proposals dispute-id))
+        (appeal-deadline (get appeal-deadline dispute))
+        (finalization-ready (match appeal-deadline
+                              deadline (or (> stacks-block-height deadline)
+                                           (get final dispute))
+                              false))
+        (has-appeal (match appeal a true false))
+        (settlement-status (match settlement s (some (get status s)) none))
+        (platform-fee (/ (* (get amount dispute) (var-get platform-fee-rate)) u10000))
+        (arbiter-fee (get arbiter-fee dispute))
+      )
+      (ok {
+        status: (get status dispute),
+        plaintiff: (get plaintiff dispute),
+        defendant: (get defendant dispute),
+        arbiter: (get arbiter dispute),
+        amount: (get amount dispute),
+        escrow-balance: escrow,
+        arbiter-fee: arbiter-fee,
+        platform-fee: platform-fee,
+        evidence-count: (get evidence-count dispute),
+        created-at: (get created-at dispute),
+        resolved-at: (get resolved-at dispute),
+        winner: (get winner dispute),
+        appeal-deadline: appeal-deadline,
+        has-appeal: has-appeal,
+        settlement-status: settlement-status,
+        is-final: (get final dispute),
+        finalization-ready: finalization-ready
+      })
+    )
+    err-not-found
+  )
+)
+
 (define-public (create-dispute 
   (defendant principal) 
   (arbiter principal) 
