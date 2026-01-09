@@ -191,6 +191,36 @@
   )
 )
 
+(define-public (top-up-dispute (dispute-id uint) (additional uint))
+  (let
+    (
+      (dispute (unwrap! (map-get? disputes dispute-id) err-not-found))
+      (arbiter-profile (unwrap! (map-get? arbiter-profiles (get arbiter dispute)) err-not-found))
+      (current-amount (get amount dispute))
+      (current-arbiter-fee (get arbiter-fee dispute))
+      (additional-fee (/ (* additional (get fee-rate arbiter-profile)) u10000))
+      (total-required (+ additional additional-fee))
+      (new-amount (+ current-amount additional))
+      (new-arbiter-fee (+ current-arbiter-fee additional-fee))
+      (escrow-amount (unwrap! (map-get? escrow-balances dispute-id) err-not-found))
+      (new-escrow (+ escrow-amount total-required))
+    )
+    (asserts! (is-eq tx-sender (get plaintiff dispute)) err-unauthorized)
+    (asserts! (is-eq (get status dispute) "open") err-invalid-state)
+    (asserts! (> additional u0) err-invalid-amount)
+    (asserts! (get active arbiter-profile) err-unauthorized)
+    (try! (stx-transfer? total-required tx-sender (as-contract tx-sender)))
+    (map-set disputes dispute-id
+      (merge dispute {
+        amount: new-amount,
+        arbiter-fee: new-arbiter-fee
+      })
+    )
+    (map-set escrow-balances dispute-id new-escrow)
+    (ok new-amount)
+  )
+)
+
 (define-public (submit-evidence 
   (dispute-id uint) 
   (content (string-utf8 1000)))
