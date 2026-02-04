@@ -803,3 +803,20 @@
     err-not-found
   )
 )
+
+(define-public (transfer-arbitration (dispute-id uint) (new-arbiter principal))
+  (let
+    (
+      (dispute (unwrap! (map-get? disputes dispute-id) err-not-found))
+      (new-profile (unwrap! (map-get? arbiter-profiles new-arbiter) err-not-found))
+    )
+    (asserts! (is-eq tx-sender (get arbiter dispute)) err-unauthorized)
+    (asserts! (is-eq (get status dispute) "open") err-invalid-state)
+    (asserts! (get active new-profile) err-unauthorized)
+    (asserts! (not (is-eq new-arbiter tx-sender)) err-invalid-state)
+    (map-set disputes dispute-id
+      (merge dispute { arbiter: new-arbiter })
+    )
+    (ok true)
+  )
+)
